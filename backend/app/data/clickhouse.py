@@ -18,6 +18,8 @@ class ClickHouseClient:
                 host=settings.clickhouse_host,
                 port=settings.clickhouse_port,
                 database=settings.clickhouse_db,
+                username=settings.clickhouse_user,
+                password=settings.clickhouse_password,
             )
         return self._client
 
