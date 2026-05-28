@@ -63,6 +63,9 @@ class SimulatedBroker:
         submission_bar: int,
         current_bar_index: int,
     ) -> Optional[FillEvent]:
+        if order.symbol != bar.symbol:
+            return None
+
         if order.order_type == OrderType.MARKET:
             if current_bar_index <= submission_bar:
                 return None
@@ -92,6 +95,10 @@ class SimulatedBroker:
                 return None
             slip = self._slippage.calculate(order.direction, fill_price, bar.volume)
             fill_price += slip
+            if order.direction == Direction.BUY:
+                fill_price = min(fill_price, order.limit_price)
+            else:
+                fill_price = max(fill_price, order.limit_price)
             commission = self._commission.calculate(fill_price, order.quantity)
             return FillEvent(
                 symbol=order.symbol,

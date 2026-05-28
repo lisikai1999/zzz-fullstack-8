@@ -51,6 +51,7 @@ class Portfolio:
         self._equity_curve: List[dict] = []
         self._trades: List[dict] = []
         self._current_equity = initial_capital
+        self._last_price: dict[str, float] = {}
 
     def on_fill(self, fill: FillEvent):
         symbol = fill.symbol
@@ -105,18 +106,17 @@ class Portfolio:
         })
 
     def update_market_value(self, event: MarketEvent):
+        self._last_price[event.symbol] = event.close
         equity = self._cash
         for pos in self._positions.values():
-            if pos.symbol == event.symbol:
-                equity += pos.market_value(event.close)
-            else:
-                equity += pos.market_value(pos.avg_cost)
+            price = self._last_price.get(pos.symbol, pos.avg_cost)
+            equity += pos.market_value(price)
         self._current_equity = equity
-        self._equity_curve.append({
-            "timestamp": event.timestamp,
-            "equity": equity,
-            "cash": self._cash,
-        })
+        entry = {"timestamp": event.timestamp, "equity": equity, "cash": self._cash}
+        if self._equity_curve and self._equity_curve[-1]["timestamp"] == event.timestamp:
+            self._equity_curve[-1] = entry
+        else:
+            self._equity_curve.append(entry)
 
     def generate_order(
         self,
@@ -127,14 +127,26 @@ class Portfolio:
         target_value = self._current_equity * signal.strength
         if current_price <= 0:
             return None
-        quantity = int(target_value / current_price / 100) * 100
-        if quantity <= 0:
+        target_quantity = int(target_value / current_price / 100) * 100
+
+        existing = self._positions.get(signal.symbol)
+        existing_quantity = existing.quantity if existing else 0
+
+        if signal.direction == Direction.BUY:
+            delta = target_quantity - existing_quantity
+        else:
+            delta = existing_quantity - target_quantity
+
+        if delta == 0:
             return None
+
+        direction = Direction.BUY if delta > 0 else Direction.SELL
+        quantity = abs(delta)
 
         return OrderEvent(
             symbol=signal.symbol,
             timestamp=signal.timestamp,
-            direction=signal.direction,
+            direction=direction,
             order_type=order_type,
             quantity=quantity,
         )
