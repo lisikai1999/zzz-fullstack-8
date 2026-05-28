@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     metadata_db_url: str = "sqlite:///./metadata.db"
     tushare_token: str = ""
     secret_key: str = "change-me"
+    cors_origins: str = "http://localhost"
     backtest_timeout_seconds: int = 30
     backtest_memory_limit_mb: int = 512
 

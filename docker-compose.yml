@@ -2,79 +2,96 @@ services:
   clickhouse:
     image: clickhouse/clickhouse-server:24.3
     ports:
-      - "8123:8123"
-      - "9000:9000"
+      - "${CLICKHOUSE_HTTP_PORT:-8123}:8123"
+      - "${CLICKHOUSE_TCP_PORT:-9000}:9000"
     volumes:
       - clickhouse_data:/var/lib/clickhouse
       - ./scripts/init_clickhouse.sql:/docker-entrypoint-initdb.d/init.sql
     environment:
-      CLICKHOUSE_DB: market
-      CLICKHOUSE_USER: default
-      CLICKHOUSE_PASSWORD: ""
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-market}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
     healthcheck:
       test: ["CMD", "clickhouse-client", "--query", "SELECT 1"]
       interval: 5s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
 
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "${REDIS_PORT:-6379}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 5
+    restart: unless-stopped
 
   backend:
     build: ./backend
     ports:
-      - "8000:8000"
+      - "${BACKEND_PORT:-8000}:8000"
     volumes:
-      - ./backend:/app
-      - ./data:/data
+      - backend_data:/app/data
     environment:
       CLICKHOUSE_HOST: clickhouse
       CLICKHOUSE_PORT: 9000
-      CLICKHOUSE_DB: market
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-market}
       REDIS_URL: redis://redis:6379/0
       METADATA_DB_URL: sqlite:///./metadata.db
+      SECRET_KEY: ${SECRET_KEY:-change-me-in-production}
+      TUSHARE_TOKEN: ${TUSHARE_TOKEN:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
     depends_on:
       clickhouse:
         condition: service_healthy
       redis:
         condition: service_healthy
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
 
   celery_worker:
     build: ./backend
     volumes:
-      - ./backend:/app
-      - ./data:/data
+      - backend_data:/app/data
     environment:
       CLICKHOUSE_HOST: clickhouse
       CLICKHOUSE_PORT: 9000
-      CLICKHOUSE_DB: market
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-market}
       REDIS_URL: redis://redis:6379/0
       METADATA_DB_URL: sqlite:///./metadata.db
+      SECRET_KEY: ${SECRET_KEY:-change-me-in-production}
+      TUSHARE_TOKEN: ${TUSHARE_TOKEN:-}
     depends_on:
       clickhouse:
         condition: service_healthy
       redis:
         condition: service_healthy
     command: celery -A app.tasks.celery_app worker --loglevel=info --concurrency=4
+    restart: unless-stopped
 
   frontend:
     build: ./frontend
     ports:
-      - "5173:5173"
-    volumes:
-      - ./frontend:/app
-      - /app/node_modules
+      - "${FRONTEND_PORT:-80}:80"
     depends_on:
-      - backend
-    command: npm run dev -- --host 0.0.0.0
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:80/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
 
 volumes:
   clickhouse_data:
+  backend_data:
