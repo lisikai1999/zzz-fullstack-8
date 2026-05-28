@@ -13,9 +13,13 @@ router = APIRouter()
 
 @router.post("")
 def submit_backtest(req: BacktestCreate, session: Session = Depends(get_session)):
+    symbols = req.symbols or ([req.symbol] if req.symbol else [])
+    if not symbols:
+        raise HTTPException(status_code=400, detail="symbol or symbols is required")
     run = BacktestRun(
         strategy_version_id=req.strategy_version_id,
-        symbol=req.symbol,
+        symbol=symbols[0],
+        symbols=symbols,
         start_date=req.start_date,
         end_date=req.end_date,
         initial_capital=req.initial_capital,

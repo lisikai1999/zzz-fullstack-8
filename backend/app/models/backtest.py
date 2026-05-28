@@ -9,7 +9,8 @@ class BacktestRun(SQLModel, table=True):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     strategy_version_id: str = Field(foreign_key="strategyversion.id", index=True)
     status: str = "pending"
-    symbol: str
+    symbol: Optional[str] = None
+    symbols: Optional[list] = Field(default=None, sa_column=Column(JSON))
     start_date: date
     end_date: date
     initial_capital: float = 1_000_000.0

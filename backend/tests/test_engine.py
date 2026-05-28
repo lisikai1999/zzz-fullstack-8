@@ -189,6 +189,181 @@ class TestBrokerFillTiming:
         assert len(fills) == 1, "Stop at 9.2 should trigger when low=9.0"
 
 
+class TestMultiSymbolEngine:
+    """Verify multi-symbol parallel backtesting."""
+
+    def _make_synced_bars(self, symbol_a_prices, symbol_b_prices):
+        n = len(symbol_a_prices)
+        dates = [datetime(2023, 1, 1) + timedelta(days=i) for i in range(n)]
+        bars_a = pd.DataFrame({
+            "trade_date": dates,
+            "open": symbol_a_prices,
+            "high": [p * 1.02 for p in symbol_a_prices],
+            "low": [p * 0.98 for p in symbol_a_prices],
+            "close": symbol_a_prices,
+            "volume": [100000] * n,
+        })
+        bars_b = pd.DataFrame({
+            "trade_date": dates,
+            "open": symbol_b_prices,
+            "high": [p * 1.02 for p in symbol_b_prices],
+            "low": [p * 0.98 for p in symbol_b_prices],
+            "close": symbol_b_prices,
+            "volume": [100000] * n,
+        })
+        return bars_a, bars_b
+
+    def test_equity_curve_one_point_per_timestamp(self):
+        prices_a = [10.0, 10.5, 11.0, 10.8, 11.2]
+        prices_b = [20.0, 20.5, 21.0, 20.8, 21.2]
+        bars_a, bars_b = self._make_synced_bars(prices_a, prices_b)
+
+        class BuyBothStrategy(StrategyBase):
+            def on_start(self):
+                self.bought = set()
+
+            def on_bar(self, event, data, portfolio):
+                if event.symbol not in self.bought:
+                    self.bought.add(event.symbol)
+                    return [SignalEvent(event.symbol, event.timestamp, Direction.BUY, 0.3)]
+                return []
+
+        handler_a = HistoricalDataHandler("A", bars_a)
+        handler_b = HistoricalDataHandler("B", bars_b)
+        portfolio = Portfolio(100000.0)
+        broker = SimulatedBroker(
+            commission=PercentageCommission(rate=0.0, min_commission=0.0),
+            slippage=FixedBpsSlippage(bps=0.0),
+        )
+
+        engine = BacktestEngine([handler_a, handler_b], BuyBothStrategy(), portfolio, broker)
+        result = engine.run()
+
+        assert result.total_bars == 5
+        assert len(result.equity_curve) == 5
+
+    def test_both_positions_exist(self):
+        prices_a = [10.0, 10.5, 11.0, 10.8, 11.2]
+        prices_b = [20.0, 20.5, 21.0, 20.8, 21.2]
+        bars_a, bars_b = self._make_synced_bars(prices_a, prices_b)
+
+        class BuyBothStrategy(StrategyBase):
+            def on_start(self):
+                self.bought = set()
+
+            def on_bar(self, event, data, portfolio):
+                if event.symbol not in self.bought:
+                    self.bought.add(event.symbol)
+                    return [SignalEvent(event.symbol, event.timestamp, Direction.BUY, 0.3)]
+                return []
+
+        handler_a = HistoricalDataHandler("A", bars_a)
+        handler_b = HistoricalDataHandler("B", bars_b)
+        portfolio = Portfolio(100000.0)
+        broker = SimulatedBroker(
+            commission=PercentageCommission(rate=0.0, min_commission=0.0),
+            slippage=FixedBpsSlippage(bps=0.0),
+        )
+
+        engine = BacktestEngine([handler_a, handler_b], BuyBothStrategy(), portfolio, broker)
+        result = engine.run()
+
+        assert "A" in portfolio.positions
+        assert "B" in portfolio.positions
+        assert portfolio.positions["A"].quantity > 0
+        assert portfolio.positions["B"].quantity > 0
+
+    def test_equity_reflects_both_symbols_at_market_price(self):
+        prices_a = [10.0, 10.0, 12.0, 12.0, 12.0]
+        prices_b = [20.0, 20.0, 20.0, 25.0, 25.0]
+        bars_a, bars_b = self._make_synced_bars(prices_a, prices_b)
+
+        class BuyBothStrategy(StrategyBase):
+            def on_start(self):
+                self.bought = set()
+
+            def on_bar(self, event, data, portfolio):
+                if event.symbol not in self.bought:
+                    self.bought.add(event.symbol)
+                    return [SignalEvent(event.symbol, event.timestamp, Direction.BUY, 0.3)]
+                return []
+
+        handler_a = HistoricalDataHandler("A", bars_a)
+        handler_b = HistoricalDataHandler("B", bars_b)
+        portfolio = Portfolio(100000.0)
+        broker = SimulatedBroker(
+            commission=PercentageCommission(rate=0.0, min_commission=0.0),
+            slippage=FixedBpsSlippage(bps=0.0),
+        )
+
+        engine = BacktestEngine([handler_a, handler_b], BuyBothStrategy(), portfolio, broker)
+        result = engine.run()
+
+        qty_a = portfolio.positions["A"].quantity
+        qty_b = portfolio.positions["B"].quantity
+        expected_equity = portfolio.cash + qty_a * 12.0 + qty_b * 25.0
+        assert abs(result.final_equity - expected_equity) < 0.01
+
+    def test_multi_symbol_no_look_ahead(self):
+        bars_a = _make_bars(15, base_price=10.0)
+        bars_b = _make_bars(15, base_price=20.0)
+        bars_b["trade_date"] = bars_a["trade_date"]
+        max_bars_seen = {"A": [], "B": []}
+
+        class PeekStrategy(StrategyBase):
+            def on_bar(self, event, data, portfolio):
+                visible = data.latest_bars(1000)
+                max_bars_seen[event.symbol].append(len(visible))
+                return []
+
+        handler_a = HistoricalDataHandler("A", bars_a)
+        handler_b = HistoricalDataHandler("B", bars_b)
+        portfolio = Portfolio(100000.0)
+        broker = SimulatedBroker()
+
+        engine = BacktestEngine([handler_a, handler_b], PeekStrategy(), portfolio, broker)
+        engine.run()
+
+        for sym in ("A", "B"):
+            for i, count in enumerate(max_bars_seen[sym]):
+                assert count == i + 1, f"{sym} bar {i}: saw {count}, expected {i+1}"
+
+    def test_single_handler_backward_compat(self):
+        """Single handler passed as positional arg still works identically."""
+        bars = pd.DataFrame({
+            "trade_date": [datetime(2023, 1, i) for i in range(1, 6)],
+            "open": [10.0, 10.5, 11.0, 10.8, 11.2],
+            "high": [11.0, 11.5, 11.5, 11.5, 12.0],
+            "low": [9.5, 10.0, 10.5, 10.5, 11.0],
+            "close": [10.5, 11.0, 10.8, 11.2, 11.5],
+            "volume": [100000] * 5,
+        })
+
+        class BuyOnceStrategy(StrategyBase):
+            def on_start(self):
+                self.bought = False
+
+            def on_bar(self, event, data, portfolio):
+                if not self.bought:
+                    self.bought = True
+                    return [SignalEvent(event.symbol, event.timestamp, Direction.BUY, 0.5)]
+                return []
+
+        handler = HistoricalDataHandler("TEST", bars)
+        portfolio = Portfolio(100000.0)
+        broker = SimulatedBroker(
+            commission=PercentageCommission(rate=0.0, min_commission=0.0),
+            slippage=FixedBpsSlippage(bps=0.0),
+        )
+
+        engine = BacktestEngine(handler, BuyOnceStrategy(), portfolio, broker)
+        result = engine.run()
+
+        assert result.total_bars == 5
+        assert len(result.trades) == 1
+        assert result.trades[0]["price"] == 10.5
+
+
 class TestEngineIntegration:
     """Full engine run with known strategy, verify against hand-calculated results."""
 

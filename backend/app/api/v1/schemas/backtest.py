@@ -1,11 +1,12 @@
 from pydantic import BaseModel
-from typing import Optional
+from typing import List, Optional
 from datetime import date
 
 
 class BacktestCreate(BaseModel):
     strategy_version_id: str
-    symbol: str
+    symbol: Optional[str] = None
+    symbols: Optional[List[str]] = None
     start_date: date
     end_date: date
     initial_capital: float = 1_000_000.0

@@ -51,6 +51,7 @@ class Portfolio:
         self._equity_curve: List[dict] = []
         self._trades: List[dict] = []
         self._current_equity = initial_capital
+        self._last_prices: dict[str, float] = {}
 
     def on_fill(self, fill: FillEvent):
         symbol = fill.symbol
@@ -104,19 +105,24 @@ class Portfolio:
             "order_id": fill.order_id,
         })
 
-    def update_market_value(self, event: MarketEvent):
+    def record_price(self, event: MarketEvent):
+        self._last_prices[event.symbol] = event.close
+
+    def snapshot_equity(self, timestamp):
         equity = self._cash
         for pos in self._positions.values():
-            if pos.symbol == event.symbol:
-                equity += pos.market_value(event.close)
-            else:
-                equity += pos.market_value(pos.avg_cost)
+            price = self._last_prices.get(pos.symbol, pos.avg_cost)
+            equity += pos.market_value(price)
         self._current_equity = equity
-        self._equity_curve.append({
-            "timestamp": event.timestamp,
-            "equity": equity,
-            "cash": self._cash,
-        })
+        entry = {"timestamp": timestamp, "equity": equity, "cash": self._cash}
+        if self._equity_curve and self._equity_curve[-1]["timestamp"] == timestamp:
+            self._equity_curve[-1] = entry
+        else:
+            self._equity_curve.append(entry)
+
+    def update_market_value(self, event: MarketEvent):
+        self.record_price(event)
+        self.snapshot_equity(event.timestamp)
 
     def generate_order(
         self,
@@ -124,10 +130,20 @@ class Portfolio:
         order_type: OrderType = OrderType.MARKET,
         current_price: float = 0.0,
     ) -> Optional[OrderEvent]:
-        target_value = self._current_equity * signal.strength
         if current_price <= 0:
             return None
-        quantity = int(target_value / current_price / 100) * 100
+
+        target_value = self._current_equity * signal.strength
+        target_qty = int(target_value / current_price / 100) * 100
+
+        pos = self._positions.get(signal.symbol)
+        current_qty = pos.quantity if pos else 0
+
+        if signal.direction == Direction.BUY:
+            quantity = target_qty - max(current_qty, 0)
+        else:
+            quantity = target_qty - max(-current_qty, 0)
+
         if quantity <= 0:
             return None
 

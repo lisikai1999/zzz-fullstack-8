@@ -37,18 +37,22 @@ def run_backtest_task(self, run_id: str):
             strategy_class = compile_strategy(version.code)
             strategy = execute_strategy_with_limits(strategy_class, run.params)
 
-            bars_df = ch_client.get_daily_bars(run.symbol, run.start_date, run.end_date)
-            if bars_df.empty:
-                raise ValueError(f"No data for {run.symbol} in date range")
+            symbols = run.symbols or ([run.symbol] if run.symbol else [])
+            handlers = []
+            for sym in symbols:
+                bars_df = ch_client.get_daily_bars(sym, run.start_date, run.end_date)
+                if bars_df.empty:
+                    raise ValueError(f"No data for {sym} in date range")
+                handlers.append(HistoricalDataHandler(sym, bars_df))
 
-            handler = HistoricalDataHandler(run.symbol, bars_df)
             portfolio = Portfolio(run.initial_capital)
             broker = SimulatedBroker(
                 commission=PercentageCommission(rate=run.commission_rate),
                 slippage=FixedBpsSlippage(bps=run.slippage_bps),
             )
 
-            bt_engine = BacktestEngine(handler, strategy, portfolio, broker)
+            data_handler = handlers if len(handlers) > 1 else handlers[0]
+            bt_engine = BacktestEngine(data_handler, strategy, portfolio, broker)
             result = bt_engine.run()
 
             metrics = compute_metrics(result.equity_curve, result.trades)
