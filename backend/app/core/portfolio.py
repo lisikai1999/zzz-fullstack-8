@@ -51,6 +51,7 @@ class Portfolio:
         self._equity_curve: List[dict] = []
         self._trades: List[dict] = []
         self._current_equity = initial_capital
+        self._last_prices: dict[str, float] = {}
 
     def on_fill(self, fill: FillEvent):
         symbol = fill.symbol
@@ -105,18 +106,21 @@ class Portfolio:
         })
 
     def update_market_value(self, event: MarketEvent):
+        self._last_prices[event.symbol] = event.close
         equity = self._cash
         for pos in self._positions.values():
-            if pos.symbol == event.symbol:
-                equity += pos.market_value(event.close)
-            else:
-                equity += pos.market_value(pos.avg_cost)
+            price = self._last_prices.get(pos.symbol, pos.avg_cost)
+            equity += pos.market_value(price)
         self._current_equity = equity
-        self._equity_curve.append({
+        entry = {
             "timestamp": event.timestamp,
             "equity": equity,
             "cash": self._cash,
-        })
+        }
+        if self._equity_curve and self._equity_curve[-1]["timestamp"] == event.timestamp:
+            self._equity_curve[-1] = entry
+        else:
+            self._equity_curve.append(entry)
 
     def generate_order(
         self,
@@ -124,19 +128,32 @@ class Portfolio:
         order_type: OrderType = OrderType.MARKET,
         current_price: float = 0.0,
     ) -> Optional[OrderEvent]:
+        price = self._last_prices.get(signal.symbol, current_price)
+        if price <= 0:
+            return None
         target_value = self._current_equity * signal.strength
-        if current_price <= 0:
-            return None
-        quantity = int(target_value / current_price / 100) * 100
-        if quantity <= 0:
-            return None
+        target_qty = int(target_value / price / 100) * 100
+
+        current_pos = self._positions.get(signal.symbol)
+        current_qty = current_pos.quantity if current_pos else 0
+
+        if signal.direction == Direction.BUY:
+            delta = target_qty - current_qty
+            if delta <= 0:
+                return None
+            order_qty = delta
+        else:
+            delta = current_qty + target_qty
+            if delta <= 0:
+                return None
+            order_qty = delta
 
         return OrderEvent(
             symbol=signal.symbol,
             timestamp=signal.timestamp,
             direction=signal.direction,
             order_type=order_type,
-            quantity=quantity,
+            quantity=order_qty,
         )
 
     def snapshot(self) -> PortfolioSnapshot:
