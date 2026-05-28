@@ -51,6 +51,9 @@ class Portfolio:
         self._equity_curve: List[dict] = []
         self._trades: List[dict] = []
         self._current_equity = initial_capital
+        # 各标的最近一次收盘价，保证多标的回测时所有持仓均按市价估值，
+        # 而非对非当前事件 symbol 冻结在 avg_cost。
+        self._last_prices: dict[str, float] = {}
 
     def on_fill(self, fill: FillEvent):
         symbol = fill.symbol
@@ -105,12 +108,13 @@ class Portfolio:
         })
 
     def update_market_value(self, event: MarketEvent):
+        # 更新该 symbol 的最新价；其余 symbol 使用缓存的最近一次收盘价，
+        # 避免多标的回测时非当前事件的 symbol 被错误地冻结在 avg_cost 上。
+        self._last_prices[event.symbol] = event.close
         equity = self._cash
         for pos in self._positions.values():
-            if pos.symbol == event.symbol:
-                equity += pos.market_value(event.close)
-            else:
-                equity += pos.market_value(pos.avg_cost)
+            price = self._last_prices.get(pos.symbol, pos.avg_cost)
+            equity += pos.market_value(price)
         self._current_equity = equity
         self._equity_curve.append({
             "timestamp": event.timestamp,
@@ -124,17 +128,44 @@ class Portfolio:
         order_type: OrderType = OrderType.MARKET,
         current_price: float = 0.0,
     ) -> Optional[OrderEvent]:
-        target_value = self._current_equity * signal.strength
+        """Generate an order that drives the position toward the target allocation.
+
+        ``signal.strength`` is interpreted as the *target fraction of equity* to
+        hold, not an incremental add. The order quantity is the delta between
+        the target position and the current position, so repeated same-direction
+        signals do **not** keep stacking the position.
+        """
         if current_price <= 0:
             return None
-        quantity = int(target_value / current_price / 100) * 100
-        if quantity <= 0:
+
+        # 当前持仓（多头正数，空头负数，空仓为 0）
+        pos = self._positions.get(signal.symbol)
+        current_qty = pos.quantity if pos else 0
+
+        # 目标持仓张数，strength 表示占权益比例
+        target_value = self._current_equity * signal.strength
+        target_qty_abs = int(target_value / current_price / 100) * 100
+        if target_qty_abs <= 0:
             return None
+
+        # 按信号方向决定目标符号：BUY -> 多头，SELL -> 空头
+        if signal.direction == Direction.BUY:
+            target_qty = target_qty_abs
+        else:
+            target_qty = -target_qty_abs
+
+        delta = target_qty - current_qty
+        if delta == 0:
+            return None
+
+        # 下单方向由 delta 符号决定，数量为 |delta|
+        direction = Direction.BUY if delta > 0 else Direction.SELL
+        quantity = abs(delta)
 
         return OrderEvent(
             symbol=signal.symbol,
             timestamp=signal.timestamp,
-            direction=signal.direction,
+            direction=direction,
             order_type=order_type,
             quantity=quantity,
         )

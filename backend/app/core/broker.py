@@ -33,6 +33,11 @@ class SimulatedBroker:
         remaining = []
 
         for order in self._pending_orders:
+            # 多标的回测时，每个 bar 只属于一个 symbol；非本 symbol 的挂单
+            # 不得参与撮合，必须保留等待同 symbol 的下一个 bar。
+            if order.symbol != market_event.symbol:
+                remaining.append(order)
+                continue
             submission_bar = self._order_submission_bar[order.order_id]
             fill = self._try_fill(order, market_event, submission_bar, current_bar_index)
             if fill:
@@ -92,6 +97,13 @@ class SimulatedBroker:
                 return None
             slip = self._slippage.calculate(order.direction, fill_price, bar.volume)
             fill_price += slip
+            # 限价单硬约束：BUY 成交价不得高于 limit_price，
+            # SELL 成交价不得低于 limit_price。滑点模拟市场冲击，
+            # 但不得突破限价单的基本契约。
+            if order.direction == Direction.BUY:
+                fill_price = min(fill_price, order.limit_price)
+            else:
+                fill_price = max(fill_price, order.limit_price)
             commission = self._commission.calculate(fill_price, order.quantity)
             return FillEvent(
                 symbol=order.symbol,
