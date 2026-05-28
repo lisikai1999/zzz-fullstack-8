@@ -16,3 +16,8 @@ frontend/dist/
 htmlcov/
 .coverage
 .claude/
+
+# Docker volumes
+data/
+logs/
+*.log

@@ -12,6 +12,11 @@ class Settings(BaseSettings):
     backtest_timeout_seconds: int = 30
     backtest_memory_limit_mb: int = 512
 
+    clickhouse_user: str = "default"
+    clickhouse_password: str = ""
+    cors_origins: str = "http://localhost:5173"
+    redis_password: str = ""
+
     class Config:
         env_file = ".env"
 
